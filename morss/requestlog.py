@@ -36,7 +36,9 @@ except ImportError:  # python 2
 from .morss import log
 
 SUPABASE_URL = os.getenv('SUPABASE_URL', '').rstrip('/')
-SUPABASE_KEY = os.getenv('SUPABASE_KEY', '')
+# stray whitespace (pasted secret, file with a trailing newline) would hide
+# the 'eyJ' prefix and make http.client reject the header value
+SUPABASE_KEY = os.getenv('SUPABASE_KEY', '').strip()
 SUPABASE_TABLE = os.getenv('SUPABASE_TABLE', 'morss_requests')
 SUPABASE_TIMEOUT = float(os.getenv('SUPABASE_TIMEOUT', 5))
 
