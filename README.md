@@ -144,6 +144,12 @@ https://rss.example.com/status
 | `CACHE_SIZE` | 1000 | Número máximo de itens no cache em memória |
 | `DISKCACHE_SIZE` | 104857600 (100 MB) | Tamanho máximo (bytes) do cache com `CACHE=diskcache` |
 | `REDIS_TTL` | 604800 (7 dias) | Validade (s) das entradas com `CACHE=redis`; `0` ou negativo = nunca expiram |
+| `STATUS_PASSWORD` | — | Senha do `/status` (HTTP Basic). Sem ela, a página fica desativada (404) |
+| `STATUS_USER` | `admin` | Usuário do `/status` |
+| `STATUS_TZ` | `America/Sao_Paulo` | Fuso horário usado para exibir as datas no `/status` |
+| `SUPABASE_URL` | — | URL do projeto Supabase (ex.: `https://xxxx.supabase.co`). Com `SUPABASE_KEY`, guarda o histórico do `/status` no Supabase |
+| `SUPABASE_KEY` | — | Chave secreta (`service_role` / `sb_secret_...`) do projeto. Guarde como secret, nunca no `fly.toml` |
+| `SUPABASE_TABLE` | `morss_requests` | Tabela do histórico (crie com `supabase.sql`) |
 
 ### Adicionar extrator customizado
 
@@ -187,7 +193,13 @@ O fluxo de uma requisição é:
 3. Para cada item, busca o conteúdo completo da página (com extrator padrão ou customizado)
 4. O feed enriquecido com o texto completo é retornado ao cliente em formato RSS 2.0
 
-O cache (em memória por padrão) evita requisições repetidas ao site original. O endpoint `/status` expõe métricas de uptime e cache em tempo real — os dados são voláteis e reiniciam junto com o container.
+O cache (em memória por padrão) evita requisições repetidas ao site original. O endpoint `/status` expõe métricas de uptime e cache em tempo real — uptime e cache são voláteis e reiniciam junto com o container. A lista de requisições também, a menos que `SUPABASE_URL` e `SUPABASE_KEY` estejam definidos: nesse caso cada requisição é gravada no Supabase (em segundo plano, sem atrasar o feed) e o histórico sobrevive a reinícios e deploys.
+
+Para configurar: crie um projeto no Supabase, rode `supabase.sql` no SQL Editor e defina os secrets:
+
+```
+fly secrets set SUPABASE_URL=https://xxxx.supabase.co SUPABASE_KEY=sb_secret_...
+```
 
 ## Licença
 

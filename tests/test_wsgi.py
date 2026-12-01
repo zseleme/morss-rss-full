@@ -76,7 +76,9 @@ def test_status_trailing_slash_is_protected(monkeypatch):
 def test_status_escapes_logged_values(monkeypatch):
     from morss import wsgi
     monkeypatch.setenv('STATUS_PASSWORD', 's3cret')
-    monkeypatch.setattr(wsgi, '_request_log', wsgi.deque([{
+    from collections import deque
+    monkeypatch.setattr(wsgi.requestlog, 'SUPABASE_URL', '')
+    monkeypatch.setattr(wsgi.requestlog, '_memory', deque([{
         'ts': 0, 'ok': True,
         'url': '/https://x/"><img src=x onerror=alert(1)>',
         'ip': '<script>alert(2)</script>',
