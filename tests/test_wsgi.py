@@ -77,7 +77,7 @@ def test_status_escapes_logged_values(monkeypatch):
     from morss import wsgi
     monkeypatch.setenv('STATUS_PASSWORD', 's3cret')
     from collections import deque
-    monkeypatch.setattr(wsgi.requestlog, 'SUPABASE_URL', '')
+    monkeypatch.setattr(wsgi.requestlog.supabase_api, 'URL', '')
     monkeypatch.setattr(wsgi.requestlog, '_memory', deque([{
         'ts': 0, 'ok': True,
         'url': '/https://x/"><img src=x onerror=alert(1)>',
@@ -238,3 +238,74 @@ def test_get_page_is_sandboxed():
     assert b'palavra' in body
     assert 'sandbox' in headers['Content-Security-Policy']
     assert "script-src 'none'" in headers['Content-Security-Policy']
+
+
+@pytest.mark.parametrize('user_agent, expected', [
+    ('Feedly/1.0 (+https://feedly.com/poller.html; 3 subscribers; )', 'Feedly (3)'),
+    ('Inoreader/1.0 (+http://www.inoreader.com/feed-fetcher; 12 subscribers; )', 'Inoreader (12)'),
+    ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0', 'navegador'),
+    ('curl/8.15.0', 'curl'),
+    ('', ''),
+    (None, ''),
+])
+def test_reader_label(user_agent, expected):
+    from morss.wsgi import reader_label
+    assert reader_label(user_agent) == expected
+
+
+def test_request_logger_records_details(monkeypatch):
+    from morss import wsgi
+    added = []
+    monkeypatch.setattr(wsgi.requestlog, 'add', lambda *a, **kw: added.append((a, kw)))
+
+    def app(environ, start_response):
+        environ['morss.items'] = 4
+        return [b'feed']
+
+    environ = {'PATH_INFO': '/https://a.example/feed', 'QUERY_STRING': '',
+               'REMOTE_ADDR': '10.0.0.1', 'HTTP_USER_AGENT': 'Feedly/1.0 (1 subscribers)'}
+    wsgi.cgi_request_logger(app)(environ, None)
+
+    (url, ok, ip), details = added[0]
+    assert ok is True
+    assert details['items'] == 4
+    assert details['user_agent'] == 'Feedly/1.0 (1 subscribers)'
+    assert details['error'] is None
+    assert details['duration_ms'] >= 0
+
+
+def test_request_logger_records_errors(monkeypatch):
+    from morss import wsgi
+    added = []
+    monkeypatch.setattr(wsgi.requestlog, 'add', lambda *a, **kw: added.append((a, kw)))
+
+    def app(environ, start_response):
+        raise ValueError('boom')
+
+    environ = {'PATH_INFO': '/https://a.example/feed', 'QUERY_STRING': '', 'REMOTE_ADDR': '10.0.0.1'}
+    with pytest.raises(ValueError):
+        wsgi.cgi_request_logger(app)(environ, None)
+
+    (url, ok, ip), details = added[0]
+    assert ok is False
+    assert details['error'] == "ValueError('boom')"
+    assert details['items'] is None
+
+
+def test_status_shows_request_details(monkeypatch):
+    from collections import deque
+
+    from morss import wsgi
+    monkeypatch.setenv('STATUS_PASSWORD', 's3cret')
+    monkeypatch.setattr(wsgi.requestlog.supabase_api, 'URL', '')
+    monkeypatch.setattr(wsgi.requestlog, '_memory', deque([{
+        'ts': 0, 'ok': False, 'url': 'https://a.example/feed', 'ip': '1.2.3.4',
+        'duration_ms': 2500, 'items': 7, 'user_agent': 'Feedly/1.0 (3 subscribers)',
+        'error': "MorssException('<b>x</b>')",
+    }]))
+    status, _, body = call('/status', basic('admin', 's3cret'))
+    assert status.startswith('200')
+    assert b'Feedly (3)' in body
+    assert b'2.5 s' in body
+    assert b'>7<' in body
+    assert b'&lt;b&gt;x&lt;/b&gt;' in body and b'<b>x</b>' not in body

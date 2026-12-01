@@ -402,7 +402,7 @@ def test_feedgather_passes_lim_time_deadline(monkeypatch):
     monkeypatch.setattr(morss, 'LIM_TIME', 5)
     seen = []
     monkeypatch.setattr(morss, 'ItemFill',
-                        lambda item, options, url='/', fast=False, deadline=None: seen.append(deadline))
+                        lambda item, options, url='/', fast=False, deadline=None, key=None: seen.append(deadline))
     for step in ('ItemBefore', 'ItemAfter'):
         monkeypatch.setattr(morss, step, lambda item, options: item)
     monkeypatch.setattr(morss, 'ItemFix', lambda item, options, url: item)

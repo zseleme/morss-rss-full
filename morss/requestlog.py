@@ -20,56 +20,32 @@ every entry is also sent to a Supabase table (through its REST API), so the
 history survives machine stops, restarts and deploys. Writes happen in a
 background thread: a slow or unreachable Supabase never delays a feed. """
 
-import json
 import os
-import queue
-import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
 
 try:
-    from urllib.request import Request, urlopen
+    from urllib.error import HTTPError
 except ImportError:  # python 2
-    from urllib2 import Request, urlopen
+    from urllib2 import HTTPError
 
-from .morss import log
+from . import supabase_api
 
-SUPABASE_URL = os.getenv('SUPABASE_URL', '').rstrip('/')
-# stray whitespace (pasted secret, file with a trailing newline) would hide
-# the 'eyJ' prefix and make http.client reject the header value
-SUPABASE_KEY = os.getenv('SUPABASE_KEY', '').strip()
 SUPABASE_TABLE = os.getenv('SUPABASE_TABLE', 'morss_requests')
-SUPABASE_TIMEOUT = float(os.getenv('SUPABASE_TIMEOUT', 5))
 
 LOG_SIZE = 50
 
+# columns of the first version of the table: rows are cut down to these when
+# the newer ones don't exist yet (supabase.sql not re-run after an upgrade)
+BASE_COLUMNS = ('ts', 'url', 'ok', 'ip')
+
 _memory = deque(maxlen=LOG_SIZE)
-_queue = queue.Queue(maxsize=1000)
-_worker = None
-_worker_lock = threading.Lock()
+_state = {'legacy': False}
 
 
 def enabled():
-    return bool(SUPABASE_URL and SUPABASE_KEY)
-
-
-def _endpoint(query=''):
-    return '%s/rest/v1/%s%s' % (SUPABASE_URL, SUPABASE_TABLE, query)
-
-
-def _headers(extra=None):
-    headers = {
-        'apikey': SUPABASE_KEY,
-        'Content-Type': 'application/json',
-    }
-    # new keys (sb_secret_...) are not JWTs: Supabase rejects them in the
-    # Authorization header. Only legacy service_role keys (JWTs) go there.
-    if SUPABASE_KEY.startswith('eyJ'):
-        headers['Authorization'] = 'Bearer ' + SUPABASE_KEY
-    if extra:
-        headers.update(extra)
-    return headers
+    return supabase_api.enabled()
 
 
 def _row(entry):
@@ -78,51 +54,51 @@ def _row(entry):
         'url': str(entry['url'])[:2000],
         'ok': bool(entry['ok']),
         'ip': str(entry['ip'])[:100],
+        'duration_ms': entry.get('duration_ms'),
+        'items': entry.get('items'),
+        'user_agent': (entry.get('user_agent') or '')[:300] or None,
+        'error': (entry.get('error') or '')[:500] or None,
     }
 
 
+def _is_missing_column(error):
+    # PostgREST: PGRST204 "Could not find the 'x' column of 'y' in the schema cache"
+    if not isinstance(error, HTTPError) or error.code != 400:
+        return False
+    try:
+        return 'PGRST204' in error.read().decode('utf-8', 'replace')
+    except Exception:
+        return False
+
+
 def _send(rows):
-    data = json.dumps(rows).encode('utf-8')
-    req = Request(_endpoint(), data=data, headers=_headers({'Prefer': 'return=minimal'}))
-    req.get_method = lambda: 'POST'
-    urlopen(req, timeout=SUPABASE_TIMEOUT).read()
+    if _state['legacy']:
+        rows = [dict((k, row[k]) for k in BASE_COLUMNS) for row in rows]
+
+    try:
+        supabase_api.post(SUPABASE_TABLE, rows)
+
+    except Exception as e:
+        if _state['legacy'] or not _is_missing_column(e):
+            raise
+
+        # keep logging the basics rather than losing every request
+        supabase_api.log('%s lacks the new columns, run supabase.sql again; saving the basic ones only' % SUPABASE_TABLE)
+        _state['legacy'] = True
+        _send(rows)
 
 
-def _run():
-    while True:
-        rows = [_queue.get()]
-        # batch whatever piled up meanwhile
-        while len(rows) < 50:
-            try:
-                rows.append(_queue.get_nowait())
-            except queue.Empty:
-                break
-
-        try:
-            _send(rows)
-        except Exception as e:
-            log('supabase: could not save %d request(s): %r' % (len(rows), e))
+_writer = supabase_api.BackgroundWriter(SUPABASE_TABLE, send=_send)
 
 
-def _ensure_worker():
-    global _worker
-
-    with _worker_lock:
-        if _worker is None or not _worker.is_alive():
-            _worker = threading.Thread(target=_run, name='supabase-log', daemon=True)
-            _worker.start()
-
-
-def add(url, ok, ip, ts=None):
-    entry = {'ts': ts or time.time(), 'url': url, 'ok': ok, 'ip': ip}
+def add(url, ok, ip, ts=None, duration_ms=None, items=None, user_agent=None, error=None):
+    entry = {'ts': ts or time.time(), 'url': url, 'ok': ok, 'ip': ip,
+             'duration_ms': duration_ms, 'items': items,
+             'user_agent': user_agent, 'error': error}
     _memory.append(entry)
 
     if enabled():
-        _ensure_worker()
-        try:
-            _queue.put_nowait(_row(entry))
-        except queue.Full:
-            log('supabase: queue full, request not saved')
+        _writer.put(_row(entry))
 
 
 def _parse_ts(value):
@@ -144,13 +120,12 @@ def recent():
 
     if enabled():
         try:
-            query = '?select=ts,url,ok,ip&order=ts.desc&limit=%d' % LOG_SIZE
-            req = Request(_endpoint(query), headers=_headers({'Prefer': 'count=exact'}))
-            resp = urlopen(req, timeout=SUPABASE_TIMEOUT)
-            rows = json.loads(resp.read().decode('utf-8'))
+            # select=*: works whether or not the newer columns exist yet
+            query = '?select=*&order=ts.desc&limit=%d' % LOG_SIZE
+            rows, headers = supabase_api.get(SUPABASE_TABLE, query, {'Prefer': 'count=exact'})
 
             total = None
-            content_range = resp.headers.get('Content-Range', '')  # "0-49/1234"
+            content_range = headers.get('Content-Range', '')  # "0-49/1234"
             if '/' in content_range:
                 try:
                     total = int(content_range.rsplit('/', 1)[1])
@@ -162,12 +137,16 @@ def recent():
                 'url': row.get('url', ''),
                 'ok': row.get('ok', False),
                 'ip': row.get('ip', ''),
+                'duration_ms': row.get('duration_ms'),
+                'items': row.get('items'),
+                'user_agent': row.get('user_agent'),
+                'error': row.get('error'),
             } for row in rows]
 
             return entries, total, 'supabase'
 
         except Exception as e:
-            log('supabase: could not read requests: %r' % e)
+            supabase_api.log('could not read requests: %r' % e)
             entries = list(reversed(list(_memory)))
             return entries, None, 'memória (Supabase indisponível)'
 
