@@ -26,7 +26,6 @@ import traceback
 import wsgiref.handlers
 import wsgiref.simple_server
 import wsgiref.util
-from collections import deque
 from html import escape as html_escape
 
 import lxml.etree
@@ -38,7 +37,7 @@ except ImportError:
     # python 3
     from urllib.parse import unquote, urlencode
 
-from . import caching, crawler, readabilite
+from . import caching, crawler, readabilite, requestlog
 from .morss import (DELAY, TIMEOUT, FeedFetch, FeedFormat, FeedGather,
                     MorssException, Options, log, sanitize_html)
 from .util import data_path
@@ -46,7 +45,6 @@ from .util import data_path
 PORT = int(os.getenv('PORT', 8000))
 
 _start_time = time.time()
-_request_log = deque(maxlen=50)  # last 50 feed requests
 
 
 def parse_options(options):
@@ -306,6 +304,19 @@ def cgi_get(environ, start_response):
     return [output]
 
 
+STATUS_TZ = os.getenv('STATUS_TZ', 'America/Sao_Paulo')
+
+
+def format_ts(ts):
+    """ dd/mm hh:mm:ss in STATUS_TZ (falls back to the machine's local time) """
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(ts, ZoneInfo(STATUS_TZ)).strftime('%d/%m %H:%M:%S')
+    except Exception:
+        return time.strftime('%d/%m %H:%M:%S', time.localtime(ts))
+
+
 def cgi_status(environ, start_response):
     from . import caching as _caching
 
@@ -322,12 +333,14 @@ def cgi_status(environ, start_response):
     except Exception:
         cache_info = 'n/a'
 
+    entries, total, source = requestlog.recent()
+    shown = len(entries) if total is None else total
+
     rows = ''
-    # snapshot: other threads (gthread worker) append while we iterate
-    for entry in reversed(list(_request_log)):
+    for entry in entries:
         status_color = '#2ecc71' if entry['ok'] else '#e74c3c'
         status_label = 'ok' if entry['ok'] else 'erro'
-        ts = time.strftime('%H:%M:%S', time.localtime(entry['ts']))
+        ts = format_ts(entry['ts'])
         # url and ip come straight from the request: escape them, the page is
         # viewed by the (authenticated) admin
         full_url = str(entry['url'])
@@ -370,7 +383,7 @@ def cgi_status(environ, start_response):
     <div class="card"><div class="label">Uptime</div><div class="value">%s</div></div>
     <div class="card"><div class="label">Cache</div><div class="value" style="font-size:1em">%s</div></div>
     <div class="card"><div class="label">Tipo de cache</div><div class="value" style="font-size:.9em">%s</div></div>
-    <div class="card"><div class="label">Requests (memória)</div><div class="value">%d</div></div>
+    <div class="card"><div class="label">Requests</div><div class="value">%d</div><div class="label" style="margin:4px 0 0">%s</div></div>
   </div>
   <table>
     <thead><tr><th>Hora</th><th>IP</th><th>Feed</th><th>Status</th></tr></thead>
@@ -378,7 +391,7 @@ def cgi_status(environ, start_response):
   </table>
   <p style="margin-top:24px"><a href="/">← voltar</a></p>
 </body>
-</html>''' % (uptime_str, cache_info, cache_type, len(_request_log), rows)
+</html>''' % (uptime_str, cache_info, cache_type, shown, html_escape(source), rows)
 
     start_response('200 OK', [('content-type', 'text/html; charset=utf-8')])
     return [html.encode('utf-8')]
@@ -477,7 +490,7 @@ def cgi_request_logger(environ, start_response, app):
         ok = False
         raise
     finally:
-        _request_log.append({'ts': time.time(), 'url': url, 'ok': ok, 'ip': ip})
+        requestlog.add(url, ok, ip)
 
     return result
 
