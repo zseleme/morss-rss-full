@@ -147,9 +147,11 @@ https://rss.example.com/status
 | `STATUS_PASSWORD` | — | Senha do `/status` (HTTP Basic). Sem ela, a página fica desativada (404) |
 | `STATUS_USER` | `admin` | Usuário do `/status` |
 | `STATUS_TZ` | `America/Sao_Paulo` | Fuso horário usado para exibir as datas no `/status` |
-| `SUPABASE_URL` | — | URL do projeto Supabase (ex.: `https://xxxx.supabase.co`). Com `SUPABASE_KEY`, guarda o histórico do `/status` no Supabase |
+| `SUPABASE_URL` | — | URL do projeto Supabase (ex.: `https://xxxx.supabase.co`). Com `SUPABASE_KEY`, guarda no Supabase o histórico do `/status` e o texto dos artigos já extraídos |
 | `SUPABASE_KEY` | — | Chave secreta (`service_role` / `sb_secret_...`) do projeto. Guarde como secret, nunca no `fly.toml` |
 | `SUPABASE_TABLE` | `morss_requests` | Tabela do histórico (crie com `supabase.sql`) |
+| `SUPABASE_ARTICLE_TABLE` | `morss_articles` | Tabela dos artigos extraídos (crie com `supabase.sql`) |
+| `ARTICLE_MAX_SIZE` | `204800` | Tamanho máximo (em caracteres) de um artigo guardado no Supabase; maiores ficam só na memória |
 
 ### Adicionar extrator customizado
 
@@ -193,9 +195,14 @@ O fluxo de uma requisição é:
 3. Para cada item, busca o conteúdo completo da página (com extrator padrão ou customizado)
 4. O feed enriquecido com o texto completo é retornado ao cliente em formato RSS 2.0
 
-O cache (em memória por padrão) evita requisições repetidas ao site original. O endpoint `/status` expõe métricas de uptime e cache em tempo real — uptime e cache são voláteis e reiniciam junto com o container. A lista de requisições também, a menos que `SUPABASE_URL` e `SUPABASE_KEY` estejam definidos: nesse caso cada requisição é gravada no Supabase (em segundo plano, sem atrasar o feed) e o histórico sobrevive a reinícios e deploys.
+O cache (em memória por padrão) evita requisições repetidas ao site original. O endpoint `/status` expõe métricas de uptime e cache em tempo real — uptime e cache são voláteis e reiniciam junto com o container. A lista de requisições também, a menos que `SUPABASE_URL` e `SUPABASE_KEY` estejam definidos. Nesse caso, o Supabase guarda:
 
-Para configurar: crie um projeto no Supabase, rode `supabase.sql` no SQL Editor e defina os secrets:
+- **cada requisição** (`morss_requests`): hora, IP, feed, tempo para montar o feed, número de itens, leitor (User-Agent; o Feedly informa quantos assinantes tem) e a mensagem de erro, quando houver. Tudo aparece no `/status`, e o histórico sobrevive a reinícios e deploys;
+- **o texto completo dos artigos já extraídos** (`morss_articles`): quando a máquina para por ociosidade, o cache em memória se perde. Antes de montar um feed, o morss busca no Supabase, numa só consulta, os artigos dos itens que outra máquina já extraiu, em vez de extrair todos de novo.
+
+As gravações acontecem em segundo plano, sem atrasar o feed. Erros do Supabase sempre aparecem nos logs (`fly logs`), com o prefixo `supabase:`.
+
+Para configurar: crie um projeto no Supabase, rode `supabase.sql` no SQL Editor e defina os secrets. Ao atualizar o morss, rode `supabase.sql` de novo: ele só cria o que falta. Ative também a limpeza automática dos artigos (comentada no fim do arquivo), porque o plano grátis do Supabase tem cerca de 500MB.
 
 ```
 fly secrets set SUPABASE_URL=https://xxxx.supabase.co SUPABASE_KEY=sb_secret_...

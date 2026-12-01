@@ -167,6 +167,8 @@ def cgi_app(environ, start_response):
     start_response(headers['status'], list(headers.items()))
 
     rss = FeedGather(rss, url, options)
+    # for the request log (cgi_request_logger)
+    environ['morss.items'] = len(rss.items)
     out = FeedFormat(rss, options)
 
     if options.silent:
@@ -317,6 +319,35 @@ def format_ts(ts):
         return time.strftime('%d/%m %H:%M:%S', time.localtime(ts))
 
 
+SUBSCRIBERS = re.compile(r'(\d+) (?:subscribers?|readers?)', re.I)
+
+
+def reader_label(user_agent):
+    """ Short name of the client from its User-Agent: 'Feedly (3)' for
+    'Feedly/1.0 (+https://feedly.com/poller.html; 3 subscribers; )' """
+    ua = (user_agent or '').strip()
+    if not ua:
+        return ''
+
+    if ua.startswith('Mozilla/'):
+        name = 'navegador'
+    else:
+        name = re.split(r'[/\s;(]', ua, maxsplit=1)[0][:20] or ua[:20]
+
+    match = SUBSCRIBERS.search(ua)
+    if match:
+        name += ' (%s)' % match.group(1)
+
+    return name
+
+
+def format_duration(ms):
+    if ms is None:
+        return ''
+    ms = int(ms)
+    return '%d ms' % ms if ms < 1000 else '%.1f s' % (ms / 1000.0)
+
+
 def cgi_status(environ, start_response):
     from . import caching as _caching
 
@@ -341,21 +372,32 @@ def cgi_status(environ, start_response):
         status_color = '#2ecc71' if entry['ok'] else '#e74c3c'
         status_label = 'ok' if entry['ok'] else 'erro'
         ts = format_ts(entry['ts'])
-        # url and ip come straight from the request: escape them, the page is
-        # viewed by the (authenticated) admin
+        # url, ip, user agent and error come straight from the request (or
+        # from a remote server): escape them, the page is viewed by the
+        # (authenticated) admin
         full_url = str(entry['url'])
         url = html_escape(full_url[:70] + ('...' if len(full_url) > 70 else ''))
+        reader = reader_label(entry.get('user_agent'))
         rows += (
             '<tr>'
             '<td style="white-space:nowrap">%s</td>'
-            '<td style="color:#aaa;white-space:nowrap">%s</td>'
-            '<td style="max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="%s">%s</td>'
-            '<td><span style="color:%s">%s</span></td>'
+            '<td style="color:#aaa;white-space:nowrap" title="%s">%s</td>'
+            '<td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="%s">%s</td>'
+            '<td style="color:#aaa;white-space:nowrap" title="%s">%s</td>'
+            '<td style="color:#aaa;text-align:right;white-space:nowrap">%s</td>'
+            '<td style="color:#aaa;text-align:right">%s</td>'
+            '<td><span style="color:%s" title="%s">%s</span></td>'
             '</tr>'
-        ) % (ts, html_escape(str(entry['ip'])), html_escape(full_url), url, status_color, status_label)
+        ) % (ts,
+             html_escape(str(entry.get('user_agent') or '')), html_escape(str(entry['ip'])),
+             html_escape(full_url), url,
+             html_escape(str(entry.get('user_agent') or '')), html_escape(reader),
+             format_duration(entry.get('duration_ms')),
+             '' if entry.get('items') is None else int(entry['items']),
+             status_color, html_escape(str(entry.get('error') or '')), status_label)
 
     if not rows:
-        rows = '<tr><td colspan="4" style="color:#888">Nenhum feed processado ainda.</td></tr>'
+        rows = '<tr><td colspan="7" style="color:#888">Nenhum feed processado ainda.</td></tr>'
 
     html = '''<!DOCTYPE html>
 <html>
@@ -364,7 +406,7 @@ def cgi_status(environ, start_response):
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
   <title>morss – status</title>
   <style>
-    body { font-family: monospace; max-width: 800px; margin: 40px auto; padding: 0 20px; background: #111; color: #eee; }
+    body { font-family: monospace; max-width: 1000px; margin: 40px auto; padding: 0 20px; background: #111; color: #eee; }
     h1 { color: #aaa; font-size: 1.2em; margin-bottom: 30px; }
     .cards { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 30px; }
     .card { background: #1e1e1e; border: 1px solid #333; border-radius: 6px; padding: 16px 24px; min-width: 160px; }
@@ -386,7 +428,7 @@ def cgi_status(environ, start_response):
     <div class="card"><div class="label">Requests</div><div class="value">%d</div><div class="label" style="margin:4px 0 0">%s</div></div>
   </div>
   <table>
-    <thead><tr><th>Hora</th><th>IP</th><th>Feed</th><th>Status</th></tr></thead>
+    <thead><tr><th>Hora</th><th>IP</th><th>Feed</th><th>Leitor</th><th style="text-align:right">Tempo</th><th style="text-align:right">Itens</th><th>Status</th></tr></thead>
     <tbody>%s</tbody>
   </table>
   <p style="margin-top:24px"><a href="/">← voltar</a></p>
@@ -482,15 +524,20 @@ def cgi_request_logger(environ, start_response, app):
         return app(environ, start_response)
 
     ip = client_ip(environ)
+    start = time.time()
 
-    ok = True
+    error = None
     try:
         result = app(environ, start_response)
-    except Exception:
-        ok = False
+    except Exception as e:
+        error = repr(e)
         raise
     finally:
-        requestlog.add(url, ok, ip)
+        requestlog.add(url, error is None, ip,
+                       duration_ms=int((time.time() - start) * 1000),
+                       items=environ.get('morss.items'),
+                       user_agent=environ.get('HTTP_USER_AGENT'),
+                       error=error)
 
     return result
 

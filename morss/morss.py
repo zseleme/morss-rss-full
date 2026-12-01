@@ -26,7 +26,7 @@ import lxml.etree
 import lxml.html
 from dateutil import tz
 
-from . import caching, crawler, feeds, readabilite
+from . import articlestore, caching, crawler, feeds, readabilite
 
 try:
     # python 2
@@ -466,15 +466,45 @@ def extract_moneytimes(url, deadline=None):
         return None
 
 
-def ItemFill(item, options, feedurl='/', fast=False, deadline=None):
+def store_readable(options):
+    """ Whether articlestore may serve this request's items: not when the
+    content would differ (:xpath, :firstlink), when a fresh copy is asked for
+    (:force), or when the fetch itself is needed (:resolve rewrites links). """
+    return not (options.force or options.xpath or options.firstlink or options.resolve)
+
+
+def store_writable(options):
+    return not (options.xpath or options.firstlink)
+
+
+def store_key(link, feedurl):
+    """ articlestore key of an item: its link as found in the feed (before
+    ItemFix, so that FeedGather can prefetch them all upfront), made absolute """
+    return urljoin(feedurl, link) if link else None
+
+
+def ItemFill(item, options, feedurl='/', fast=False, deadline=None, key=None):
     """ Returns True when it has done its best. `deadline` (a time.time()
-    value, e.g. the feed's LIM_TIME) bounds the network calls made here. """
+    value, e.g. the feed's LIM_TIME) bounds the network calls made here.
+    `key`: the item's articlestore key (see store_key), defaults to its link """
 
     if not item.link:
         log('no link')
         return True
 
     log(item.link)
+
+    key = key or item.link
+
+    # articles extracted before, by this machine or (see FeedGather's
+    # prefetch) an earlier one: articles don't change once published.
+    # Also in fast (cache-only) mode
+    if store_readable(options):
+        content = articlestore.get(key)
+
+        if content:
+            item.content = content
+            return True
 
     # custom domain extractors
     host = urlparse(item.link).hostname
@@ -491,6 +521,8 @@ def ItemFill(item, options, feedurl='/', fast=False, deadline=None):
                 content = sanitize_html(content) if content else None
                 if content:
                     custom_cache_set(item.link, content)
+                    if store_writable(options):
+                        articlestore.save(key, content)
                 elif ext_deadline == own_deadline or time.time() < ext_deadline:
                     # nothing usable (failed, or empty once sanitized): don't
                     # pay the full timeout again on every refresh. Not when the
@@ -556,6 +588,10 @@ def ItemFill(item, options, feedurl='/', fast=False, deadline=None):
 
     if out is not None:
         item.content = out
+
+        # fast mode only reads the http cache: this was saved when fetched
+        if not fast and store_writable(options):
+            articlestore.save(key, out)
 
     if options.resolve:
         item.link = req['url']
@@ -701,6 +737,15 @@ def FeedGather(rss, url, options):
     # checked between items
     deadline = start_time + lim_time if lim_time >= 0 else None
 
+    sorted_items = list(sorted_items)
+
+    if not options.proxy and store_readable(options):
+        # one request for the articles stored by earlier machines (the
+        # in-memory cache is lost when the machine stops), instead of one
+        # extraction per item
+        kept = sorted_items[:lim_item] if lim_item >= 0 else sorted_items
+        articlestore.prefetch([store_key(item.link, url) for item in kept if item.link])
+
     for i, item in enumerate(sorted_items):
         # hard cap
         if time.time() - start_time > lim_time >= 0 or i + 1 > lim_item >= 0:
@@ -713,18 +758,19 @@ def FeedGather(rss, url, options):
         if item is None:
             continue
 
+        key = store_key(item.link, url)
         item = ItemFix(item, options, url)
 
         # soft cap
         if time.time() - start_time > max_time >= 0 or i + 1 > max_item >= 0:
             if not options.proxy:
-                if ItemFill(item, options, url, True, deadline) is False:
+                if ItemFill(item, options, url, True, deadline, key=key) is False:
                     item.remove()
                     continue
 
         else:
             if not options.proxy:
-                ItemFill(item, options, url, deadline=deadline)
+                ItemFill(item, options, url, deadline=deadline, key=key)
 
         item = ItemAfter(item, options)
 
