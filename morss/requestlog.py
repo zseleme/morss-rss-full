@@ -59,9 +59,12 @@ def _endpoint(query=''):
 def _headers(extra=None):
     headers = {
         'apikey': SUPABASE_KEY,
-        'Authorization': 'Bearer ' + SUPABASE_KEY,
         'Content-Type': 'application/json',
     }
+    # new keys (sb_secret_...) are not JWTs: Supabase rejects them in the
+    # Authorization header. Only legacy service_role keys (JWTs) go there.
+    if SUPABASE_KEY.startswith('eyJ'):
+        headers['Authorization'] = 'Bearer ' + SUPABASE_KEY
     if extra:
         headers.update(extra)
     return headers
