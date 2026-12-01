@@ -15,7 +15,7 @@ def fake_supabase(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             assert self.headers['apikey'] == 'key'
-            assert self.headers['Authorization'] == 'Bearer key'
+            assert self.headers['Authorization'] is None
             length = int(self.headers['Content-Length'])
             rows.extend(json.loads(self.rfile.read(length)))
             self.send_response(201)
