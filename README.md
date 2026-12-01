@@ -202,7 +202,7 @@ O cache (em memória por padrão) evita requisições repetidas ao site original
 
 As gravações acontecem em segundo plano, sem atrasar o feed. Erros do Supabase sempre aparecem nos logs (`fly logs`), com o prefixo `supabase:`.
 
-Para configurar: crie um projeto no Supabase, rode `supabase.sql` no SQL Editor e defina os secrets. Ao atualizar o morss, rode `supabase.sql` de novo: ele só cria o que falta. Ative também a limpeza automática dos artigos (comentada no fim do arquivo), porque o plano grátis do Supabase tem cerca de 500MB.
+Para configurar: crie um projeto no Supabase, rode `supabase.sql` no SQL Editor e defina os secrets. Ao atualizar o morss, rode `supabase.sql` de novo: ele só cria o que falta. O arquivo também agenda, com `pg_cron`, uma limpeza diária: requisições com mais de 90 dias e artigos com mais de 30 dias (o plano grátis do Supabase tem cerca de 500MB).
 
 ```
 fly secrets set SUPABASE_URL=https://xxxx.supabase.co SUPABASE_KEY=sb_secret_...
