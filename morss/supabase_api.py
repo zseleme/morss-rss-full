@@ -28,6 +28,7 @@ try:
     from urllib.request import Request, urlopen
 except ImportError:  # python 2
     from urllib import quote
+
     from urllib2 import Request, urlopen
 
 
